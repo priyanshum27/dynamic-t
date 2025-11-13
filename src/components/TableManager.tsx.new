@@ -1,0 +1,277 @@
+'use client';
+
+import { useState, useEffect } from 'react';
+import {
+  Box,
+  Paper,
+  IconButton,
+  TextField,
+  Toolbar,
+  Typography,
+  useTheme,
+  Tooltip,
+} from '@mui/material';
+import {
+  DataGrid,
+  GridColDef,
+  GridRenderCellParams,
+  GridToolbar,
+} from '@mui/x-data-grid';
+import {
+  LightMode,
+  DarkMode,
+  Visibility,
+  FileUpload,
+  FileDownload,
+} from '@mui/icons-material';
+import { useAppDispatch, useAppSelector } from '@/store';
+import { toggleDarkMode, setRows, updateRow, deleteRow, setLoading, setError } from '@/store/slices/tableSlice';
+import Papa from 'papaparse';
+import { saveAs } from 'file-saver';
+import ManageColumnsModal from './ManageColumnsModal';
+import { Column, TableRow } from '@/types';
+
+export default function TableManager() {
+  const theme = useTheme();
+  const dispatch = useAppDispatch();
+  const { rows, columns, darkMode, loading } = useAppSelector((state) => state.table);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [isManageColumnsOpen, setIsManageColumnsOpen] = useState(false);
+  const [filteredRows, setFilteredRows] = useState<TableRow[]>(rows || []);
+
+  // Initialize with sample data and handle filtering
+  useEffect(() => {
+    // Add sample data when component mounts
+    if (!rows || rows.length === 0) {
+      const sampleData = [
+        { id: '1', name: 'John Doe', email: 'john@example.com', age: 30, role: 'Developer' },
+        { id: '2', name: 'Jane Smith', email: 'jane@example.com', age: 28, role: 'Designer' },
+        { id: '3', name: 'Bob Johnson', email: 'bob@example.com', age: 35, role: 'Manager' },
+      ];
+      dispatch(setRows(sampleData));
+      setFilteredRows(sampleData);
+      return;
+    }
+
+    if (!searchTerm) {
+      setFilteredRows(rows);
+      return;
+    }
+
+    const filtered = rows.filter((row) =>
+      Object.entries(row).some(([key, value]) => {
+        if (key === 'id') return false;
+        return String(value || '').toLowerCase().includes(searchTerm.toLowerCase());
+      })
+    );
+    setFilteredRows(filtered);
+  }, [searchTerm, rows, dispatch]);
+
+  // Convert columns to DataGrid format
+  const gridColumns: GridColDef[] = [...columns]
+    .filter((col) => col.visible)
+    .sort((a, b) => a.order - b.order)
+    .map((col) => ({
+      field: col.field,
+      headerName: col.headerName,
+      width: col.width,
+      editable: col.editable,
+      type: col.type as 'string' | 'number' | 'date',
+      valueGetter: (params: GridRenderCellParams) => {
+        if (!params.row) return '';
+        return params.row[col.field as keyof TableRow] ?? '';
+      },
+    }));
+
+  // Handle CSV import
+  const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    dispatch(setLoading(true));
+    dispatch(setError(null));
+
+    const parseConfig = {
+      skipEmptyLines: true,
+      complete: (results: Papa.ParseResult<string[]>) => {
+        try {
+          if (!Array.isArray(results.data) || results.data.length === 0) {
+            throw new Error('Invalid CSV data');
+          }
+
+          console.log('Raw CSV data:', results.data);
+          
+          const headers = results.data[0].map(header => header.toLowerCase().trim());
+          console.log('Normalized headers:', headers);
+
+          const newRows = results.data
+            .slice(1)
+            .filter(row => row.some(cell => cell !== ''))
+            .map((row, index): TableRow => {
+              const rowData: TableRow = { id: String(index + 1) };
+              
+              headers.forEach((header, colIndex) => {
+                const value = row[colIndex] || '';
+                switch (header) {
+                  case 'age':
+                    rowData[header] = parseInt(value) || 0;
+                    break;
+                  case 'name':
+                  case 'email':
+                  case 'role':
+                    rowData[header] = value.trim();
+                    break;
+                  default:
+                    rowData[header] = value;
+                }
+              });
+
+              return rowData;
+            });
+
+          if (newRows.length === 0) {
+            throw new Error('No valid data found in CSV file');
+          }
+
+          dispatch(setRows(newRows));
+          setFilteredRows(newRows);
+          console.log('Successfully imported CSV data:', newRows);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Error processing CSV file';
+          console.error('CSV processing error:', error);
+          dispatch(setError(message));
+        } finally {
+          dispatch(setLoading(false));
+        }
+      },
+      error: (error: Papa.ParseError) => {
+        console.error('Papa Parse error:', error);
+        dispatch(setError('Failed to parse CSV file'));
+        dispatch(setLoading(false));
+      }
+    };
+
+    Papa.parse(file, parseConfig);
+
+    // Reset file input
+    if (event.target) {
+      event.target.value = '';
+    }
+  };
+
+  // Handle CSV export
+  const handleExport = () => {
+    const visibleColumns = columns.filter((col) => col.visible);
+    const csvData = [
+      visibleColumns.map((col) => col.headerName),
+      ...filteredRows.map((row) =>
+        visibleColumns.map((col) => row[col.field] ?? '')
+      ),
+    ];
+    const csv = Papa.unparse(csvData);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    saveAs(blob, 'table-data.csv');
+  };
+
+  // Handle row updates
+  const handleRowUpdate = (newRow: TableRow) => {
+    dispatch(updateRow(newRow));
+    return newRow;
+  };
+
+  // Handle row deletion
+  const handleRowDelete = (id: string) => {
+    if (window.confirm('Are you sure you want to delete this row?')) {
+      dispatch(deleteRow(id));
+    }
+  };
+
+  return (
+    <Box sx={{ height: '100%', width: '100%', p: 3 }}>
+      <Paper elevation={3} sx={{ height: '100%', p: 3 }}>
+        <Toolbar sx={{ mb: 2 }}>
+          <Typography variant="h4" component="h1" sx={{ flexGrow: 1 }}>
+            Dynamic Data Table
+          </Typography>
+
+          <Box sx={{ display: 'flex', gap: 2, alignItems: 'center' }}>
+            <TextField
+              size="small"
+              placeholder="Search..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              sx={{ mr: 2 }}
+            />
+
+            <input
+              type="file"
+              accept=".csv"
+              id="csv-upload"
+              hidden
+              onChange={handleFileUpload}
+            />
+            <Tooltip title="Import CSV">
+              <label htmlFor="csv-upload">
+                <IconButton component="span">
+                  <FileUpload />
+                </IconButton>
+              </label>
+            </Tooltip>
+
+            <Tooltip title="Export CSV">
+              <IconButton onClick={handleExport}>
+                <FileDownload />
+              </IconButton>
+            </Tooltip>
+
+            <Tooltip title="Manage Columns">
+              <IconButton onClick={() => setIsManageColumnsOpen(true)}>
+                <Visibility />
+              </IconButton>
+            </Tooltip>
+
+            <Tooltip title="Toggle Theme">
+              <IconButton onClick={() => dispatch(toggleDarkMode())}>
+                {darkMode ? <LightMode /> : <DarkMode />}
+              </IconButton>
+            </Tooltip>
+          </Box>
+        </Toolbar>
+
+        <DataGrid
+          rows={filteredRows}
+          columns={gridColumns}
+          autoHeight
+          loading={loading}
+          pagination
+          pageSizeOptions={[10, 25, 50]}
+          initialState={{
+            pagination: { paginationModel: { pageSize: 10 } },
+          }}
+          slots={{ toolbar: GridToolbar }}
+          slotProps={{
+            toolbar: {
+              showQuickFilter: true,
+              quickFilterProps: { debounceMs: 500 },
+            },
+          }}
+          processRowUpdate={handleRowUpdate}
+          onProcessRowUpdateError={(error) => {
+            console.error('Error updating row:', error);
+          }}
+          getRowId={(row) => row.id}
+          sx={{
+            '& .MuiDataGrid-cell': {
+              cursor: 'pointer',
+            },
+          }}
+        />
+      </Paper>
+
+      <ManageColumnsModal
+        open={isManageColumnsOpen}
+        onClose={() => setIsManageColumnsOpen(false)}
+      />
+    </Box>
+  );
+}
